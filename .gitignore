@@ -54,3 +54,17 @@ dcm/out/
 lab/notebooks/__marimo__/
 __pycache__/
 .venv/
+
+# Local configuration and temporary files
+.env
+.env.*
+!.env.example
+.DS_Store
+.venv-intel/
+backups/
+mise.toml.before-*
+mise.toml.original
+*.pem
+*.p8
+*.key
+*.tfplan

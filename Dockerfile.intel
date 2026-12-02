@@ -1,0 +1,15 @@
+FROM python:3.12-slim-bookworm
+
+RUN pip install --no-cache-dir uv
+
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv
+ENV UV_NO_CACHE=1
+
+WORKDIR /workspace
+
+COPY pyproject.toml uv.lock ./
+COPY src ./src
+
+RUN uv sync --locked
+
+ENV PATH="/opt/venv/bin:$PATH"

@@ -25,7 +25,7 @@ run = "uv run -q python -m tbd_lakehouse.ops.keygen"
 
 [tasks.config]
 description = "Validate .env and print the derived project/bucket names"
-run = "uv run -q python -m tbd_lakehouse.config"
+run = "docker run --rm --env-file .env -v \"$PWD:/workspace\" tbd-lakehouse-intel python -m tbd_lakehouse.config"
 
 [tasks.bootstrap]
 description = "Terraform: management project, state bucket, GCP budget (set TBD_AUTO_APPROVE=1 to skip the prompt)"
@@ -130,16 +130,16 @@ run = [
 
 [tasks."gen:stream"]
 description = "Publish order and clickstream events to Pub/Sub"
-run = "uv run -q python -m tbd_lakehouse.generators.stream"
+run = "docker run --rm --init -it --env-file .env -v \"$PWD:/workspace\" -v \"$HOME/.config/gcloud/application_default_credentials.json:/tmp/gcp-adc.json:ro\" -e GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp-adc.json -e CLOUDSDK_BILLING_QUOTA_PROJECT=LEGACY tbd-lakehouse-intel python -m tbd_lakehouse.generators.stream"
 
 [tasks."gen:batch"]
 description = "Drop customer/product/return files into the landing bucket"
-run = "uv run -q python -m tbd_lakehouse.generators.batch"
+run = "docker run --rm --init -it --env-file .env -v \"$PWD:/workspace\" -v \"$HOME/.config/gcloud/application_default_credentials.json:/tmp/gcp-adc.json:ro\" -e GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp-adc.json -e CLOUDSDK_BILLING_QUOTA_PROJECT=LEGACY tbd-lakehouse-intel python -m tbd_lakehouse.generators.batch"
 
 [tasks.bridge]
 description = "Pub/Sub -> Snowpipe Streaming bridge (runs until Ctrl-C)"
 depends = ["config"]
-run = "uv run -q python -m tbd_lakehouse.bridge.main"
+run = "docker run --rm --init -it --env-file .env -v \"$PWD:/workspace\" -v \"$HOME/.config/gcloud/application_default_credentials.json:/tmp/gcp-adc.json:ro\" -e GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp-adc.json -e CLOUDSDK_BILLING_QUOTA_PROJECT=LEGACY tbd-lakehouse-intel python -m tbd_lakehouse.bridge.main"
 
 [tasks.lab]
 description = "Start Spark + DuckDB marimo lab (docker compose)"
@@ -160,15 +160,15 @@ run = "LAB_TOKEN=unused docker compose down"
 
 [tasks.start]
 description = "Resume pipes, tasks and dynamic tables"
-run = "uv run -q python -m tbd_lakehouse.ops.session start"
+run = "docker run --rm --env-file .env -v \"$PWD:/workspace\" tbd-lakehouse-intel python -m tbd_lakehouse.ops.session start"
 
 [tasks.stop]
 description = "Suspend everything that can spend credits (run at the end of every session)"
-run = "uv run -q python -m tbd_lakehouse.ops.session stop"
+run = "docker run --rm --env-file .env -v \"$PWD:/workspace\" tbd-lakehouse-intel python -m tbd_lakehouse.ops.session stop"
 
 [tasks.cost]
 description = "Show Snowflake credits used vs the 12-credit cap"
-run = "uv run -q python -m tbd_lakehouse.ops.cost"
+run = "docker run --rm --env-file .env -v \"$PWD:/workspace\" tbd-lakehouse-intel python -m tbd_lakehouse.ops.cost"
 
 [tasks.test]
 description = "Run the exercise checks and print a pass/fail table (needs `mise run lab` for checks 4-6)"
@@ -179,7 +179,9 @@ set -uo pipefail
 mkdir -p .state && rm -f .state/test-results-*.json
 export TF_VAR_snowflake_account="$SNOWFLAKE_ACCOUNT"
 echo "== host checks (Terraform, GCP, Snowflake, pipelines) =="
-uv run -q pytest tests/live --ignore=tests/live/test_engines.py -q -W ignore -p no:cacheprovider --results-file=.state/test-results-host.json || true
+PYTHONPATH="$PWD/src:$PWD" .venv-intel/bin/python -m pytest tests/live --ignore=tests/live/test_engines.py --ignore=tests/live/test_streaming_ingest.py -q -W ignore -p no:cacheprovider --results-file=.state/test-results-host.json || true
+echo "== streaming checks (Linux Snowpipe runtime) =="
+docker run --rm --init --env-file .env -v "$PWD:/workspace" -v "$HOME/.config/gcloud/application_default_credentials.json:/tmp/gcp-adc.json:ro" -e GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp-adc.json -e CLOUDSDK_BILLING_QUOTA_PROJECT=LEGACY -e PYTHONPATH=/workspace/src:/workspace tbd-lakehouse-intel python -m pytest tests/live/test_streaming_ingest.py -q -W ignore -p no:cacheprovider --results-file=.state/test-results-stream.json || true
 export LAB_TOKEN=$(cat .secrets/lab_token 2>/dev/null || echo unused)
 if [ -n "$(docker compose -f lab/docker-compose.yml ps -q lab 2>/dev/null)" ]; then
   echo "== lab checks (Spark + DuckDB via Horizon) =="
@@ -187,7 +189,7 @@ if [ -n "$(docker compose -f lab/docker-compose.yml ps -q lab 2>/dev/null)" ]; t
 else
   echo '{"4 Parity": [["failed", "lab not running: run mise run lab first"]], "5 Masking": [["failed", "lab not running: run mise run lab first"]], "6 Tag propagation": [["failed", "lab not running: run mise run lab first"]]}' > .state/test-results-lab.json
 fi
-uv run -q python -m tests.live.report .state/test-results-host.json .state/test-results-lab.json
+PYTHONPATH="$PWD/src:$PWD" .venv-intel/bin/python -m tests.live.report .state/test-results-host.json .state/test-results-stream.json .state/test-results-lab.json
 """
 
 [tasks.destroy]
@@ -202,12 +204,12 @@ if [ -z "${TBD_AUTO_APPROVE:-}" ]; then
 fi
 export TF_VAR_snowflake_account="$SNOWFLAKE_ACCOUNT"
 (cd lab && LAB_TOKEN=unused docker compose down) || true
-uv run -q python -m tbd_lakehouse.ops.session stop || true
+docker run --rm --env-file .env -v \"$PWD:/workspace\" tbd-lakehouse-intel python -m tbd_lakehouse.ops.session stop || true
 (cd dcm && snow dcm purge --force --role PIPELINE_ADMIN && snow dcm drop --role PIPELINE_ADMIN) || true
 snow sql --role PIPELINE_ADMIN -q "DROP DBT PROJECT IF EXISTS LAKEHOUSE.OPS.LAKEHOUSE_DBT" || true
 set -e
 # dbt-built tables aren't in Terraform but keep the row access policy in use.
-uv run -q python -m tbd_lakehouse.ops.teardown
+docker run --rm --env-file .env -v \"$PWD:/workspace\" tbd-lakehouse-intel python -m tbd_lakehouse.ops.teardown
 (cd snowflake && terraform destroy -input=false -auto-approve)
 # WH_QUERY (from the bootstrap SQL) is how Terraform logs in: drop it only now.
 snow sql -q "DROP WAREHOUSE IF EXISTS WH_QUERY"
@@ -218,4 +220,4 @@ echo "Destroyed. Now run: mise run verify-destroyed"
 
 [tasks.verify-destroyed]
 description = "Confirm nothing is left running or billing"
-run = "uv run -q python -m tbd_lakehouse.ops.verify_destroyed"
+run = ".venv-intel/bin/python -m tbd_lakehouse.ops.verify_destroyed"
